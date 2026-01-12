@@ -20,6 +20,14 @@
     Run as Administrator for full functionality
 #>
 
+# Global error handling
+$ErrorActionPreference = "Continue"
+trap {
+    Write-Host "`n[ERROR] $_" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace -ForegroundColor Red
+    continue
+}
+
 param(
     [switch]$ExportHTML,
     [string]$OutputPath = "$env:USERPROFILE\Desktop\LaptopHealthReport_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
@@ -981,9 +989,10 @@ function Export-Report {
 }
 
 # Main execution
-Clear-Host
+try {
+    Clear-Host
 
-Write-Host @"
+    Write-Host @"
 
   ╔══════════════════════════════════════════════════════════════════╗
   ║                                                                  ║
@@ -994,28 +1003,64 @@ Write-Host @"
 
 "@ -ForegroundColor Cyan
 
-Write-Host "  Starting comprehensive health check..." -ForegroundColor Cyan
-Write-Host "  This may take a few minutes. Please wait...`n" -ForegroundColor Cyan
+    Write-Host "  Starting comprehensive health check..." -ForegroundColor Cyan
+    Write-Host "  This may take a few minutes. Please wait...`n" -ForegroundColor Cyan
 
-# Run all checks
-Get-SystemInfo
-Get-BatteryHealth
-Get-StorageHealth
-Get-MemoryHealth
-Get-CPUHealth
-Get-GPUHealth
-Get-SystemStability
-Get-DriverStatus
-Get-NetworkStatus
-Get-SecurityStatus
-Get-DisplayHealth
-Get-PeripheralStatus
+    # Run all checks
+    Write-Host "  [1/12] Checking System Info..." -ForegroundColor Gray
+    Get-SystemInfo
 
-# Show summary
-Show-Summary
+    Write-Host "  [2/12] Checking Battery Health..." -ForegroundColor Gray
+    Get-BatteryHealth
 
-# Export report
-Export-Report -Path $OutputPath
+    Write-Host "  [3/12] Checking Storage Health..." -ForegroundColor Gray
+    Get-StorageHealth
 
-Write-Host "`n  Press any key to exit..." -ForegroundColor $colors.Info
-$null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+    Write-Host "  [4/12] Checking Memory Health..." -ForegroundColor Gray
+    Get-MemoryHealth
+
+    Write-Host "  [5/12] Checking CPU Health..." -ForegroundColor Gray
+    Get-CPUHealth
+
+    Write-Host "  [6/12] Checking GPU Health..." -ForegroundColor Gray
+    Get-GPUHealth
+
+    Write-Host "  [7/12] Checking System Stability..." -ForegroundColor Gray
+    Get-SystemStability
+
+    Write-Host "  [8/12] Checking Driver Status..." -ForegroundColor Gray
+    Get-DriverStatus
+
+    Write-Host "  [9/12] Checking Network Status..." -ForegroundColor Gray
+    Get-NetworkStatus
+
+    Write-Host "  [10/12] Checking Security Status..." -ForegroundColor Gray
+    Get-SecurityStatus
+
+    Write-Host "  [11/12] Checking Display Health..." -ForegroundColor Gray
+    Get-DisplayHealth
+
+    Write-Host "  [12/12] Checking Peripheral Status..." -ForegroundColor Gray
+    Get-PeripheralStatus
+
+    # Show summary
+    Show-Summary
+
+    # Export report
+    Export-Report -Path $OutputPath
+
+    Write-Host "`n  Script completed successfully!" -ForegroundColor Green
+}
+catch {
+    Write-Host "`n  ╔══════════════════════════════════════════════════════════════════╗" -ForegroundColor Red
+    Write-Host "  ║                        ERROR OCCURRED                            ║" -ForegroundColor Red
+    Write-Host "  ╚══════════════════════════════════════════════════════════════════╝" -ForegroundColor Red
+    Write-Host "`n  Error: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host "  Line: $($_.InvocationInfo.ScriptLineNumber)" -ForegroundColor Red
+    Write-Host "  Stack Trace:" -ForegroundColor Red
+    Write-Host $_.ScriptStackTrace -ForegroundColor Yellow
+}
+finally {
+    Write-Host "`n  Press any key to exit..." -ForegroundColor Cyan
+    $null = $Host.UI.RawUI.ReadKey('NoEcho,IncludeKeyDown')
+}
