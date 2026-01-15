@@ -29,7 +29,7 @@ trap {
 }
 
 param(
-    [switch]$ExportHTML,
+    [switch]$ExportTxt,
     [string]$OutputPath = "$env:USERPROFILE\Desktop\LaptopHealthReport_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
 )
 
@@ -503,25 +503,42 @@ function Get-GPUHealth {
     try {
         $gpus = Get-CimInstance Win32_VideoController
 
+        $gpuIndex = 0
         foreach ($gpu in $gpus) {
             Write-Status "GPU Name" $gpu.Name
             Write-Status "Driver Version" $gpu.DriverVersion
             Write-Status "Driver Date" $gpu.DriverDate.ToString("yyyy-MM-dd")
 
-            $vramGB = [math]::Round($gpu.AdapterRAM / 1GB, 2)
+            $vramGB = 0
+            $regPath = "HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\$('{0:D4}' -f $gpuIndex)"
+            try {
+                $qwMemSize = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
+                if ($qwMemSize) {
+                    $vramGB = [math]::Round($qwMemSize / 1GB, 0)
+                }
+            }
+            catch {}
+
+            if ($vramGB -le 0) {
+                $vramGB = [math]::Round($gpu.AdapterRAM / 1GB, 2)
+            }
+
             if ($vramGB -gt 0) {
                 Write-Status "VRAM" "$vramGB GB"
             }
 
-            Write-Status "Resolution" "$($gpu.CurrentHorizontalResolution) x $($gpu.CurrentVerticalResolution)"
+            if ($gpu.CurrentHorizontalResolution -and $gpu.CurrentVerticalResolution) {
+                Write-Status "Resolution" "$($gpu.CurrentHorizontalResolution) x $($gpu.CurrentVerticalResolution)"
+            }
 
-            # Status
             if ($gpu.Status -eq "OK") {
                 Write-Status "GPU Status" $gpu.Status "Good"
             }
             else {
                 Write-Status "GPU Status" $gpu.Status "Warning" 10
             }
+
+            $gpuIndex++
         }
 
     }
@@ -630,22 +647,10 @@ function Get-SystemStability {
             Write-Status "Unexpected Shutdowns (30d)" "$shutdownCount - Possible power or hardware issue!" "Critical" 20
         }
 
-        # System File Integrity
+        # System File Integrity - Skip SFC as it takes 10-30 minutes
         Write-Host "`n  --- System File Integrity ---" -ForegroundColor $colors.Info
         $script:Report += "`n  --- System File Integrity ---"
-
-        Write-Status "SFC Check" "Running quick integrity check..." "Info"
-        $sfcResult = & sfc /verifyonly 2>&1 | Out-String
-
-        if ($sfcResult -match "did not find any integrity violations") {
-            Write-Status "System File Check" "No integrity violations found" "Good"
-        }
-        elseif ($sfcResult -match "found corrupt files") {
-            Write-Status "System File Check" "Corrupt system files detected!" "Warning" 15
-        }
-        else {
-            Write-Status "System File Check" "Check completed (review manually if needed)" "Info"
-        }
+        Write-Status "System File Check" "Skipped (run 'sfc /verifyonly' manually - takes 10-30 min)" "Info"
 
     }
     catch {
@@ -672,10 +677,11 @@ function Get-DriverStatus {
         }
 
         # Check for unsigned drivers
-        $unsignedDrivers = Get-WmiObject Win32_PnPSignedDriver | Where-Object { $_.IsSigned -eq $false }
+        $unsignedDrivers = @(Get-WmiObject Win32_PnPSignedDriver | Where-Object { $_.IsSigned -eq $false })
+        $unsignedCount = $unsignedDrivers.Count
 
-        if ($unsignedDrivers) {
-            Write-Status "Unsigned Drivers" "$($unsignedDrivers.Count) unsigned driver(s)" "Warning" 5
+        if ($unsignedCount -gt 0) {
+            Write-Status "Unsigned Drivers" "$unsignedCount unsigned driver(s)" "Warning" 5
         }
         else {
             Write-Status "Driver Signatures" "All drivers are signed" "Good"
@@ -892,24 +898,24 @@ function Show-Summary {
                   elseif ($score -ge 60) { $colors.Warning }
                   else { $colors.Critical }
 
-    Write-Host "  ╔════════════════════════════════════════════════════╗" -ForegroundColor $scoreColor
-    Write-Host "  ║                                                    ║" -ForegroundColor $scoreColor
-    Write-Host "  ║        OVERALL HEALTH SCORE: " -ForegroundColor $scoreColor -NoNewline
+    Write-Host "  +====================================================+" -ForegroundColor $scoreColor
+    Write-Host "  |                                                    |" -ForegroundColor $scoreColor
+    Write-Host "  |        OVERALL HEALTH SCORE: " -ForegroundColor $scoreColor -NoNewline
     Write-Host ("{0,3}" -f $score) -ForegroundColor $scoreColor -NoNewline
-    Write-Host "/100              ║" -ForegroundColor $scoreColor
-    Write-Host "  ║                                                    ║" -ForegroundColor $scoreColor
-    Write-Host "  ╚════════════════════════════════════════════════════╝" -ForegroundColor $scoreColor
+    Write-Host "/100              |" -ForegroundColor $scoreColor
+    Write-Host "  |                                                    |" -ForegroundColor $scoreColor
+    Write-Host "  +====================================================+" -ForegroundColor $scoreColor
 
     $script:Report += "`n`n  OVERALL HEALTH SCORE: $score/100"
 
     # Recommendation
     Write-Host "`n"
     if ($score -ge 90) {
-        Write-Host "  ✓ RECOMMENDATION: EXCELLENT - This laptop appears to be in great condition!" -ForegroundColor $colors.Good
+        Write-Host "  [OK] RECOMMENDATION: EXCELLENT - This laptop appears to be in great condition!" -ForegroundColor $colors.Good
         $script:Report += "`n  RECOMMENDATION: EXCELLENT - Safe to purchase"
     }
     elseif ($score -ge 75) {
-        Write-Host "  ✓ RECOMMENDATION: GOOD - Minor issues, but generally safe to purchase" -ForegroundColor $colors.Good
+        Write-Host "  [OK] RECOMMENDATION: GOOD - Minor issues, but generally safe to purchase" -ForegroundColor $colors.Good
         $script:Report += "`n  RECOMMENDATION: GOOD - Safe to purchase with minor caveats"
     }
     elseif ($score -ge 60) {
@@ -921,7 +927,7 @@ function Show-Summary {
         $script:Report += "`n  RECOMMENDATION: POOR - Reconsider purchase"
     }
     else {
-        Write-Host "  ✗ RECOMMENDATION: DO NOT BUY - Critical issues detected!" -ForegroundColor $colors.Critical
+        Write-Host "  [X] RECOMMENDATION: DO NOT BUY - Critical issues detected!" -ForegroundColor $colors.Critical
         $script:Report += "`n  RECOMMENDATION: DO NOT BUY - Critical issues"
     }
 
@@ -930,7 +936,7 @@ function Show-Summary {
         Write-Host "`n  CRITICAL ISSUES:" -ForegroundColor $colors.Critical
         $script:Report += "`n`n  CRITICAL ISSUES:"
         foreach ($issue in $script:Issues) {
-            Write-Host "    ✗ $issue" -ForegroundColor $colors.Critical
+            Write-Host "    [X] $issue" -ForegroundColor $colors.Critical
             $script:Report += "`n    - $issue"
         }
     }
@@ -951,40 +957,11 @@ function Show-Summary {
 function Export-Report {
     param([string]$Path)
 
-    $reportContent = $script:Report -join "`n"
-    $txtPath = "$Path.txt"
-    $reportContent | Out-File -FilePath $txtPath -Encoding UTF8
-
-    Write-Host "  Report saved to: $txtPath" -ForegroundColor $colors.Info
-
-    if ($ExportHTML) {
-        # Create HTML report
-        $htmlPath = "$Path.html"
-        $htmlContent = @"
-<!DOCTYPE html>
-<html>
-<head>
-    <title>Laptop Health Report</title>
-    <style>
-        body { font-family: 'Segoe UI', Consolas, monospace; background: #1e1e1e; color: #d4d4d4; padding: 20px; }
-        .header { color: #c586c0; border-bottom: 2px solid #c586c0; padding: 10px 0; margin: 20px 0; }
-        .good { color: #4ec9b0; }
-        .warning { color: #dcdcaa; }
-        .critical { color: #f14c4c; }
-        .info { color: #9cdcfe; }
-        pre { white-space: pre-wrap; }
-        .score-box { border: 3px solid; padding: 20px; text-align: center; margin: 20px 0; font-size: 24px; }
-    </style>
-</head>
-<body>
-    <h1>Laptop Health Check Report</h1>
-    <p>Generated: $(Get-Date)</p>
-    <pre>$($reportContent -replace '&','&amp;' -replace '<','&lt;' -replace '>','&gt;')</pre>
-</body>
-</html>
-"@
-        $htmlContent | Out-File -FilePath $htmlPath -Encoding UTF8
-        Write-Host "  HTML Report saved to: $htmlPath" -ForegroundColor $colors.Info
+    if ($ExportTxt) {
+        $reportContent = $script:Report -join "`n"
+        $txtPath = "$Path.txt"
+        $reportContent | Out-File -FilePath $txtPath -Encoding UTF8
+        Write-Host "  Report saved to: $txtPath" -ForegroundColor $colors.Info
     }
 }
 
@@ -992,16 +969,14 @@ function Export-Report {
 try {
     Clear-Host
 
-    Write-Host @"
-
-  ╔══════════════════════════════════════════════════════════════════╗
-  ║                                                                  ║
-  ║        COMPREHENSIVE LAPTOP HEALTH CHECK SCRIPT v2.0             ║
-  ║        For Used Windows Laptop Purchase Assessment               ║
-  ║                                                                  ║
-  ╚══════════════════════════════════════════════════════════════════╝
-
-"@ -ForegroundColor Cyan
+    Write-Host ""
+    Write-Host "  +====================================================================+" -ForegroundColor Cyan
+    Write-Host "  |                                                                    |" -ForegroundColor Cyan
+    Write-Host "  |        COMPREHENSIVE LAPTOP HEALTH CHECK SCRIPT v2.0               |" -ForegroundColor Cyan
+    Write-Host "  |        For Used Windows Laptop Purchase Assessment                 |" -ForegroundColor Cyan
+    Write-Host "  |                                                                    |" -ForegroundColor Cyan
+    Write-Host "  +====================================================================+" -ForegroundColor Cyan
+    Write-Host ""
 
     Write-Host "  Starting comprehensive health check..." -ForegroundColor Cyan
     Write-Host "  This may take a few minutes. Please wait...`n" -ForegroundColor Cyan
@@ -1052,10 +1027,12 @@ try {
     Write-Host "`n  Script completed successfully!" -ForegroundColor Green
 }
 catch {
-    Write-Host "`n  ╔══════════════════════════════════════════════════════════════════╗" -ForegroundColor Red
-    Write-Host "  ║                        ERROR OCCURRED                            ║" -ForegroundColor Red
-    Write-Host "  ╚══════════════════════════════════════════════════════════════════╝" -ForegroundColor Red
-    Write-Host "`n  Error: $($_.Exception.Message)" -ForegroundColor Red
+    Write-Host ""
+    Write-Host "  +====================================================================+" -ForegroundColor Red
+    Write-Host "  |                        ERROR OCCURRED                              |" -ForegroundColor Red
+    Write-Host "  +====================================================================+" -ForegroundColor Red
+    Write-Host ""
+    Write-Host "  Error: $($_.Exception.Message)" -ForegroundColor Red
     Write-Host "  Line: $($_.InvocationInfo.ScriptLineNumber)" -ForegroundColor Red
     Write-Host "  Stack Trace:" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace -ForegroundColor Yellow
