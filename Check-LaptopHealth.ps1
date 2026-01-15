@@ -503,21 +503,28 @@ function Get-GPUHealth {
     try {
         $gpus = Get-CimInstance Win32_VideoController
 
-        $gpuIndex = 0
+        $regVramMap = @{}
+        0..10 | ForEach-Object {
+            $regPath = "HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\$('{0:D4}' -f $_)"
+            if (Test-Path $regPath) {
+                $props = Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue
+                $gpuName = $props.'DriverDesc'
+                $vram = $props.'HardwareInformation.qwMemorySize'
+                if ($gpuName -and $vram) {
+                    $regVramMap[$gpuName] = [math]::Round($vram / 1GB, 0)
+                }
+            }
+        }
+
         foreach ($gpu in $gpus) {
             Write-Status "GPU Name" $gpu.Name
             Write-Status "Driver Version" $gpu.DriverVersion
             Write-Status "Driver Date" $gpu.DriverDate.ToString("yyyy-MM-dd")
 
             $vramGB = 0
-            $regPath = "HKLM:\SYSTEM\ControlSet001\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}\$('{0:D4}' -f $gpuIndex)"
-            try {
-                $qwMemSize = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).'HardwareInformation.qwMemorySize'
-                if ($qwMemSize) {
-                    $vramGB = [math]::Round($qwMemSize / 1GB, 0)
-                }
+            if ($regVramMap.ContainsKey($gpu.Name)) {
+                $vramGB = $regVramMap[$gpu.Name]
             }
-            catch {}
 
             if ($vramGB -le 0) {
                 $vramGB = [math]::Round($gpu.AdapterRAM / 1GB, 2)
@@ -537,8 +544,6 @@ function Get-GPUHealth {
             else {
                 Write-Status "GPU Status" $gpu.Status "Warning" 10
             }
-
-            $gpuIndex++
         }
 
     }
