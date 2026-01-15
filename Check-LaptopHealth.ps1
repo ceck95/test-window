@@ -15,23 +15,22 @@
     - Driver issues
     - And much more...
 .NOTES
-    Version: 2.0
+    Version: 2.1
     Author: Health Check Script
     Run as Administrator for full functionality
 #>
 
-# Global error handling
+param(
+    [switch]$ExportTxt,
+    [string]$OutputPath = "$env:USERPROFILE\Desktop\LaptopHealthReport_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
+)
+
 $ErrorActionPreference = "Continue"
 trap {
     Write-Host "`n[ERROR] $_" -ForegroundColor Red
     Write-Host $_.ScriptStackTrace -ForegroundColor Red
     continue
 }
-
-param(
-    [switch]$ExportTxt,
-    [string]$OutputPath = "$env:USERPROFILE\Desktop\LaptopHealthReport_$(Get-Date -Format 'yyyyMMdd_HHmmss')"
-)
 
 # Colors for console output
 $colors = @{
@@ -117,7 +116,9 @@ function Get-SystemInfo {
 
         # BIOS Info
         Write-Status "BIOS Version" $bios.SMBIOSBIOSVersion
-        Write-Status "BIOS Date" $bios.ReleaseDate.ToString("yyyy-MM-dd")
+        if ($bios.ReleaseDate) {
+            Write-Status "BIOS Date" $bios.ReleaseDate.ToString("yyyy-MM-dd")
+        }
         Write-Status "Serial Number" $bios.SerialNumber
 
         # Uptime
@@ -172,7 +173,6 @@ function Get-BatteryHealth {
         Write-Status "Current Charge" "$($battery.EstimatedChargeRemaining)%"
 
         # Battery health from WMI
-        $batteryStatus = Get-CimInstance -Namespace "root\WMI" -ClassName "BatteryStatus" -ErrorAction SilentlyContinue
         $batteryFullCap = Get-CimInstance -Namespace "root\WMI" -ClassName "BatteryFullChargedCapacity" -ErrorAction SilentlyContinue
         $batteryStaticData = Get-CimInstance -Namespace "root\WMI" -ClassName "BatteryStaticData" -ErrorAction SilentlyContinue
 
@@ -226,10 +226,10 @@ function Get-BatteryHealth {
             Remove-Item $batteryReportPath -Force -ErrorAction SilentlyContinue
         }
 
-        # Charging status
+        # Charging status (per Microsoft Win32_Battery documentation)
         $chargingStatus = switch ($battery.BatteryStatus) {
-            1 { "Discharging" }
-            2 { "AC Connected" }
+            1 { "Other" }
+            2 { "Unknown" }
             3 { "Fully Charged" }
             4 { "Low" }
             5 { "Critical" }
@@ -290,7 +290,12 @@ function Get-StorageHealth {
                 if ($reliability) {
                     # Temperature
                     if ($reliability.Temperature) {
-                        $tempC = $reliability.Temperature - 273  # Convert from Kelvin
+                        $rawTemp = $reliability.Temperature
+                        if ($rawTemp -gt 200) {
+                            $tempC = $rawTemp - 273  # Convert from Kelvin
+                        } else {
+                            $tempC = $rawTemp  # Already in Celsius
+                        }
                         if ($tempC -lt 50) {
                             Write-Status "Temperature" "$tempC°C" "Good"
                         }
@@ -303,7 +308,7 @@ function Get-StorageHealth {
                     }
 
                     # Wear (for SSDs)
-                    if ($reliability.Wear -ne $null) {
+                    if ($null -ne $reliability.Wear) {
                         $wearPercent = $reliability.Wear
                         if ($wearPercent -lt 10) {
                             Write-Status "SSD Wear Level" "$wearPercent%" "Good"
@@ -409,8 +414,8 @@ function Get-MemoryHealth {
             } -MaxEvents 5 -ErrorAction SilentlyContinue
 
             if ($memErrors) {
-                foreach ($event in $memErrors) {
-                    if ($event.Message -match "problems") {
+                foreach ($memEvent in $memErrors) {
+                    if ($memEvent.Message -match "problems") {
                         Write-Status "Memory Diagnostic" "Previous memory test found problems!" "Critical" 25
                     }
                     else {
@@ -519,7 +524,9 @@ function Get-GPUHealth {
         foreach ($gpu in $gpus) {
             Write-Status "GPU Name" $gpu.Name
             Write-Status "Driver Version" $gpu.DriverVersion
-            Write-Status "Driver Date" $gpu.DriverDate.ToString("yyyy-MM-dd")
+            if ($gpu.DriverDate) {
+                Write-Status "Driver Date" $gpu.DriverDate.ToString("yyyy-MM-dd")
+            }
 
             $vramGB = 0
             if ($regVramMap.ContainsKey($gpu.Name)) {
@@ -565,30 +572,26 @@ function Get-SystemStability {
             ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'
         } -MaxEvents 50 -ErrorAction SilentlyContinue
 
-        if ($bsodEvents) {
-            $bsodCount = $bsodEvents.Count
+        $bsodCount = if ($bsodEvents) { $bsodEvents.Count } else { 0 }
+
+        if ($bsodCount -eq 0) {
+            Write-Status "BSOD Events" "None found in event logs" "Good"
+        }
+        elseif ($bsodCount -lt 3) {
             $lastBsod = $bsodEvents[0].TimeCreated
-
-            if ($bsodCount -eq 0) {
-                Write-Status "BSOD Events" "None found" "Good"
-            }
-            elseif ($bsodCount -lt 3) {
-                Write-Status "BSOD Events" "$bsodCount (Last: $lastBsod)" "Warning" 10
-            }
-            else {
-                Write-Status "BSOD Events" "$bsodCount found - SYSTEM INSTABILITY! (Last: $lastBsod)" "Critical" 25
-            }
-
-            # Show recent BSODs
-            if ($bsodCount -gt 0) {
-                Write-Host "    Recent crashes:" -ForegroundColor $colors.Warning
-                $bsodEvents | Select-Object -First 3 | ForEach-Object {
-                    Write-Host "      - $($_.TimeCreated)" -ForegroundColor $colors.Warning
-                }
+            Write-Status "BSOD Events" "$bsodCount (Last: $lastBsod)" "Warning" 10
+            Write-Host "    Recent crashes:" -ForegroundColor $colors.Warning
+            $bsodEvents | Select-Object -First 3 | ForEach-Object {
+                Write-Host "      - $($_.TimeCreated)" -ForegroundColor $colors.Warning
             }
         }
         else {
-            Write-Status "BSOD Events" "None found in event logs" "Good"
+            $lastBsod = $bsodEvents[0].TimeCreated
+            Write-Status "BSOD Events" "$bsodCount found - SYSTEM INSTABILITY! (Last: $lastBsod)" "Critical" 25
+            Write-Host "    Recent crashes:" -ForegroundColor $colors.Warning
+            $bsodEvents | Select-Object -First 3 | ForEach-Object {
+                Write-Host "      - $($_.TimeCreated)" -ForegroundColor $colors.Warning
+            }
         }
 
         # Critical System Errors (last 30 days)
@@ -682,24 +685,35 @@ function Get-DriverStatus {
         }
 
         # Check for unsigned drivers
-        $unsignedDrivers = @(Get-WmiObject Win32_PnPSignedDriver | Where-Object { $_.IsSigned -eq $false })
-        $unsignedCount = $unsignedDrivers.Count
+        $signedDrivers = Get-CimInstance Win32_PnPSignedDriver -ErrorAction SilentlyContinue
+        if ($signedDrivers) {
+            $unsignedDrivers = @($signedDrivers | Where-Object { $_.IsSigned -eq $false })
+            $unsignedCount = $unsignedDrivers.Count
 
-        if ($unsignedCount -gt 0) {
-            Write-Status "Unsigned Drivers" "$unsignedCount unsigned driver(s)" "Warning" 5
-        }
-        else {
-            Write-Status "Driver Signatures" "All drivers are signed" "Good"
-        }
+            if ($unsignedCount -gt 0) {
+                Write-Status "Unsigned Drivers" "$unsignedCount unsigned driver(s)" "Warning" 5
+            }
+            else {
+                Write-Status "Driver Signatures" "All drivers are signed" "Good"
+            }
 
-        # Old drivers check
-        $oldDrivers = Get-WmiObject Win32_PnPSignedDriver | Where-Object {
-            $_.DriverDate -and
-            [datetime]::ParseExact($_.DriverDate.Substring(0,8), 'yyyyMMdd', $null) -lt (Get-Date).AddYears(-3)
-        }
+            # Old drivers check
+            $threeYearsAgo = (Get-Date).AddYears(-3)
+            $oldDrivers = @($signedDrivers | Where-Object {
+                if ($_.DriverDate) {
+                    try {
+                        $driverDate = [datetime]::ParseExact($_.DriverDate.Substring(0,8), 'yyyyMMdd', $null)
+                        return $driverDate -lt $threeYearsAgo
+                    } catch {
+                        return $false
+                    }
+                }
+                return $false
+            })
 
-        if ($oldDrivers.Count -gt 5) {
-            Write-Status "Outdated Drivers" "$($oldDrivers.Count) drivers are over 3 years old" "Warning" 5
+            if ($oldDrivers.Count -gt 5) {
+                Write-Status "Outdated Drivers" "$($oldDrivers.Count) drivers are over 3 years old" "Warning" 5
+            }
         }
 
     }
@@ -977,7 +991,7 @@ try {
     Write-Host ""
     Write-Host "  +====================================================================+" -ForegroundColor Cyan
     Write-Host "  |                                                                    |" -ForegroundColor Cyan
-    Write-Host "  |        COMPREHENSIVE LAPTOP HEALTH CHECK SCRIPT v2.0               |" -ForegroundColor Cyan
+    Write-Host "  |        COMPREHENSIVE LAPTOP HEALTH CHECK SCRIPT v2.1               |" -ForegroundColor Cyan
     Write-Host "  |        For Used Windows Laptop Purchase Assessment                 |" -ForegroundColor Cyan
     Write-Host "  |                                                                    |" -ForegroundColor Cyan
     Write-Host "  +====================================================================+" -ForegroundColor Cyan
